@@ -1,0 +1,91 @@
+name: Linux SSH
+
+on:
+  workflow_dispatch:
+
+jobs:
+  secure-ssh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3600
+
+    steps:
+      - name: Configure SSH and Create User
+        run: |
+          # Define credentials
+          USER="linuxadmin"
+          PASSWORD="SecurePassword123!"
+          
+          # Create the user with a home directory and bash shell
+          sudo useradd -m -s /bin/bash $USER
+          
+          # Set the password for the new user
+          echo "$USER:$PASSWORD" | sudo chpasswd
+          
+          # Grant sudo privileges for root access
+          sudo usermod -aG sudo $USER
+          
+          # GitHub Actions runners disable SSH password authentication by default. 
+          # We need to enable it to log in using the password.
+          sudo sed -i 's/PasswordAuthentication no/PasswordAuthentication yes/g' /etc/ssh/sshd_config
+          sudo sed -i 's/KbdInteractiveAuthentication no/KbdInteractiveAuthentication yes/g' /etc/ssh/sshd_config
+          
+          # Remove any drop-in cloud configurations that might override our setting
+          sudo rm -f /etc/ssh/sshd_config.d/*.conf
+          
+          # Restart the SSH service to apply changes
+          sudo systemctl restart ssh
+          
+          echo "SSH_CREDS=User: $USER | Password: $PASSWORD" >> $GITHUB_ENV
+
+      - name: Install Tailscale
+        run: |
+          # Use Tailscale's official installation script for Linux
+          curl -fsSL https://tailscale.com/install.sh | sh
+
+      - name: Establish Tailscale Connection
+        run: |
+          # Bring up Tailscale with the provided auth key
+          sudo tailscale up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-linux-${{ github.run_id }}
+          
+          # Wait up to 30 seconds for a Tailscale IP to be assigned
+          TS_IP=""
+          for i in {1..10}; do
+            TS_IP=$(tailscale ip -4 2>/dev/null || true)
+            if [ -n "$TS_IP" ]; then
+              break
+            fi
+            sleep 3
+          done
+          
+          if [ -z "$TS_IP" ]; then
+            echo "Tailscale IP not assigned. Exiting."
+            exit 1
+          fi
+          echo "TAILSCALE_IP=$TS_IP" >> $GITHUB_ENV
+
+      - name: Verify SSH Accessibility
+        run: |
+          echo "Tailscale IP: $TAILSCALE_IP"
+          
+          # Check if SSH port (22) is open and listening using netcat
+          if nc -zv $TAILSCALE_IP 22; then
+            echo "TCP connectivity to SSH port 22 successful!"
+          else
+            echo "TCP connectivity to SSH port 22 failed"
+            exit 1
+          fi
+
+      - name: Maintain Connection
+        run: |
+          echo -e "\n=== SSH ACCESS ==="
+          echo "Address: $TAILSCALE_IP"
+          echo "Username: linuxadmin"
+          echo "Password: SecurePassword123!"
+          echo -e "Connect command: ssh linuxadmin@$TAILSCALE_IP"
+          echo -e "==================\n"
+          
+          # Keep runner active indefinitely (or until manually cancelled)
+          while true; do
+            echo "[$(date)] SSH Active - Use Cancel Workflow in GitHub Actions to terminate"
+            sleep 300
+          done
