@@ -56,9 +56,15 @@ jobs:
             --hostname=gh-runner-$env:GITHUB_RUN_ID `
             --accept-dns=false
           
-          # Explicitly set reliable DNS servers on the primary physical adapter
-          Get-NetAdapter | Where-Object { $_.Status -eq "Up" -and $_.InterfaceDescription -notlike "*Tailscale*" } | ForEach-Object {
-              Set-DnsClientServerAddress -InterfaceIndex $_.ifIndex -ServerAddresses ("1.1.1.1", "8.8.8.8")
+          # Only target physical/active Ethernet adapters that have an IPv4 gateway
+          $activeAdapters = Get-NetIPConfiguration | Where-Object {
+              $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq "Up"
+          }
+
+          foreach ($adapter in $activeAdapters) {
+              Set-DnsClientServerAddress -InterfaceIndex $adapter.InterfaceIndex `
+                -ServerAddresses ("1.1.1.1", "8.8.8.8") `
+                -ErrorAction SilentlyContinue
           }
           Clear-DnsClientCache
 
@@ -76,6 +82,7 @@ jobs:
               exit 1
           }
           echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
+
       
       - name: Verify RDP & DNS Accessibility
         run: |
